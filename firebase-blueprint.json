@@ -1,0 +1,43 @@
+{
+  "entities": {
+    "users": {
+      "title": "User Profile",
+      "description": "User profile and game progress",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "currency": { "type": "number" },
+        "alpacaApiKey": { "type": "string" },
+        "alpacaSecretKey": { "type": "string" },
+        "inventory": { "type": "array", "items": { "type": "string" } },
+        "basePosition": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } } }
+      },
+      "required": ["uid", "displayName", "currency"]
+    },
+    "trades": {
+      "title": "Stock Trade",
+      "description": "Record of a stock trade",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "amount": { "type": "number" },
+        "price": { "type": "number" },
+        "type": { "type": "string", "enum": ["buy", "sell"] },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "amount", "price", "type", "timestamp"]
+    }
+  },
+  "firestore": {
+    "users/{userId}": {
+      "schema": "users",
+      "description": "User data"
+    },
+    "trades/{tradeId}": {
+      "schema": "trades",
+      "description": "Trade history"
+    }
+  }
+}
