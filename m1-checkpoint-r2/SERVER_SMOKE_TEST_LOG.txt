@@ -1,0 +1,11 @@
+# Server Smoke Test Log — M1-F-R2
+
+Command: `npm start` after successful `npm run build`, with no production credentials.
+
+Result: PASS. Server emitted `Server running on http://localhost:3000 (M1 auth-hardened, ephemeral session map)`.
+
+HTTP probes:
+- `GET http://127.0.0.1:3000/`: HTTP 200, 566 bytes.
+- `GET http://127.0.0.1:3000/api/health`: HTTP 200, 566 bytes (the application serves the same Vite fallback response for this path).
+
+The process was stopped after the bounded smoke test. No Firebase deployment or production infrastructure was used.

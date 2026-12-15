@@ -1,0 +1,20 @@
+
+> tradecraft@0.0.0 test
+> vitest run
+
+(node:22012) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/data/data/com.termux/files/home/.cache/hermes-terra-m1-20261215-142530/r2-work/source[39m
+
+ [32m✓[39m tests/security-hardening.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 44[2mms[22m[39m
+ [32m✓[39m tests/coordinates-spatial.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 33[2mms[22m[39m
+ [32m✓[39m tests/simulation-equivalence.test.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 1847[2mms[22m[39m
+   [32m✓[39m M1-D: @newportriver/simulation-core behavioral equivalence & conservation [2m(4)[22m
+     [33m[2m✓[22m[39m passes the complete Dimensius T0, T1-T7, T9-T17 acceptance suite including 10,000-action stress test[33m 1818[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m3 passed[39m[22m[90m (3)[39m
+[2m      Tests [22m [1m[32m15 passed[39m[22m[90m (15)[39m
+[2m   Start at [22m 14:47:53
+[2m   Duration [22m 3.12s[2m (tests 54%, transform 34%, import 10%, worker 2%)[22m
+

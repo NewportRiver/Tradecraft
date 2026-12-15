@@ -1,5 +1,5 @@
 {
-  "name": "TerraTrade: Persistent World",
+  "name": "Tradecraft: Persistent World",
   "description": "A massive 3D persistent multiplayer world with stock trading, survival, and building. Explore an Earth-scale environment, trade stocks via Alpaca, and build your legacy.",
   "requestFramePermissions": [
     "geolocation"

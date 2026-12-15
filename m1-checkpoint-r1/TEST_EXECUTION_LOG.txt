@@ -1,0 +1,86 @@
+# Test Execution Log — M1-F-R1
+
+## typecheck-sim-r1.log
+
+> tradecraft@0.0.0 typecheck:sim
+> tsc -p packages/simulation-core/tsconfig.json
+
+
+## browser-tsc-r1.log
+
+## lint-r1.log
+
+> tradecraft@0.0.0 lint
+> tsc --noEmit
+
+
+## test-r1.log
+
+> tradecraft@0.0.0 test
+> vitest run
+
+(node:16127) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.1.2 [39m[90m/data/data/com.termux/files/home/.cache/hermes-terra-m1-20261215-142530/extract[39m
+
+ [32m✓[39m tests/security-hardening.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 41[2mms[22m[39m
+ [32m✓[39m tests/coordinates-spatial.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 31[2mms[22m[39m
+ [32m✓[39m tests/simulation-equivalence.test.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 1762[2mms[22m[39m
+   [32m✓[39m M1-D: @newportriver/simulation-core behavioral equivalence & conservation [2m(4)[22m
+     [33m[2m✓[22m[39m passes the complete Dimensius T0, T1-T7, T9-T17 acceptance suite including 10,000-action stress test[33m 1735[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m3 passed[39m[22m[90m (3)[39m
+[2m      Tests [22m [1m[32m15 passed[39m[22m[90m (15)[39m
+[2m   Start at [22m 14:34:56
+[2m   Duration [22m 3.02s[2m (tests 52%, transform 37%, import 10%, worker 1%)[22m
+
+
+## build-r1.log
+
+> tradecraft@0.0.0 build
+> vite build && esbuild server.ts --bundle --platform=node --outfile=dist/server.cjs --format=cjs
+
+vite v6.4.1 building for production...
+(node:16197) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+transforming...
+✓ 2123 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                     0.41 kB │ gzip:   0.28 kB
+dist/assets/index-0a5rRTa2.css     25.32 kB │ gzip:   5.10 kB
+dist/assets/index-L1ECMuU6.js   1,426.53 kB │ gzip: 379.85 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 14.43s
+✘ [ERROR] Must use "outdir" when there are multiple input files
+
+1 error
+node:child_process:965
+    throw err;
+    ^
+
+Error: Command failed: /data/data/com.termux/files/home/.cache/hermes-terra-m1-20261215-142530/extract/node_modules/@esbuild/android-arm64/bin/esbuild server.ts --bundle --platform=node --outfile=dist/server.cjs --format=cjs
+    at genericNodeError (node:internal/errors:998:15)
+    at wrappedFn (node:internal/errors:543:14)
+    at checkExecSyncError (node:child_process:926:11)
+    at Object.execFileSync (node:child_process:962:15)
+    at Object.<anonymous> (/data/data/com.termux/files/home/.cache/hermes-terra-m1-20261215-142530/extract/node_modules/esbuild/bin/esbuild:222:28)
+    at Module._compile (node:internal/modules/cjs/loader:1873:14)
+    at Module._extensions..js (node:internal/modules/cjs/loader:2013:10)
+    at Module.load (node:internal/modules/cjs/loader:1596:32)
+    at Module._load (node:internal/modules/cjs/loader:1398:12)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:255:19) {
+  status: 1,
+  signal: null,
+  output: [ null, null, null ],
+  pid: 16237,
+  stdout: null,
+  stderr: null
+}
+
+Node.js v26.2.0

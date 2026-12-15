@@ -3,9 +3,10 @@ import { io, Socket } from 'socket.io-client';
 import { GameEngine } from './game/engine';
 import { auth, signIn, db } from './firebase';
 import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { TrendingUp, Shield, Home, Briefcase, Terminal, Settings, Hammer } from 'lucide-react';
+import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { TrendingUp, Shield, Home, Briefcase, Terminal, Settings, Hammer, Heart, Droplets, Utensils } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { PlayerVitals, InventoryItem, ResourceType } from './types';
 
 function Joystick({ onMove }: { onMove: (v: { x: number, y: number }) => void }) {
   const [isDragging, setIsDragging] = useState(false);
@@ -94,12 +95,32 @@ export default function App() {
             displayName: u.displayName || 'Player',
             currency: 1000,
             inventory: [],
-            basePosition: { x: 0, y: 0, z: 0 }
+            basePosition: { x: 0, y: 0, z: 0 },
+            vitals: {
+              health: 100,
+              hunger: 100,
+              thirst: 100,
+              maxHealth: 100,
+              maxHunger: 100,
+              maxThirst: 100
+            }
           };
           await setDoc(doc(db, 'users', u.uid), newUser);
           setUser(newUser);
         } else {
-          setUser(userDoc.data());
+          const data = userDoc.data();
+          if (!data.vitals) {
+            data.vitals = {
+              health: 100,
+              hunger: 100,
+              thirst: 100,
+              maxHealth: 100,
+              maxHunger: 100,
+              maxThirst: 100
+            };
+            await updateDoc(doc(db, 'users', u.uid), { vitals: data.vitals });
+          }
+          setUser(data);
         }
       } else {
         setUser(null);
@@ -109,38 +130,126 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (user && containerRef.current && !engineRef.current) {
+    if (!user) return;
+
+    const decayInterval = setInterval(async () => {
+      setUser((prev: any) => {
+        if (!prev) return prev;
+        
+        const newHunger = Math.max(0, prev.vitals.hunger - 0.1);
+        const newThirst = Math.max(0, prev.vitals.thirst - 0.2);
+        let newHealth = prev.vitals.health;
+
+        if (newHunger === 0 || newThirst === 0) {
+          newHealth = Math.max(0, newHealth - 1);
+        } else if (newHunger > 80 && newThirst > 80) {
+          newHealth = Math.min(prev.vitals.maxHealth, newHealth + 0.5);
+        }
+
+        const updatedVitals = {
+          ...prev.vitals,
+          hunger: newHunger,
+          thirst: newThirst,
+          health: newHealth
+        };
+
+        return { ...prev, vitals: updatedVitals };
+      });
+    }, 5000);
+
+    return () => clearInterval(decayInterval);
+  }, [user?.uid]);
+
+  useEffect(() => {
+    if (!user?.uid || !containerRef.current || engineRef.current) return;
+    let cancelled = false;
+
+    const initSession = async () => {
       setTerminalOutput(prev => [...prev, "Initializing engine..."]);
-      socketRef.current = io();
-      
+      const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
+      if (cancelled || !containerRef.current) return;
+
+      const socket = io({
+        auth: { token: idToken },
+      });
+      socketRef.current = socket;
+
       engineRef.current = new GameEngine(containerRef.current, (pos: any, rot: any) => {
         socketRef.current?.emit('move', { position: pos, rotation: rot });
+      }, (type: ResourceType, amount: number) => {
+        setUser((prev: any) => {
+          if (!prev) return prev;
+          const exists = prev.inventory.some((i: any) => i.id === type);
+          const inventory = exists
+            ? prev.inventory.map((i: any) =>
+                i.id === type ? { ...i, quantity: i.quantity + amount } : i
+              )
+            : [
+                ...prev.inventory,
+                {
+                  id: type,
+                  name: type.charAt(0).toUpperCase() + type.slice(1),
+                  quantity: amount,
+                  type: 'resource',
+                },
+              ];
+
+          setTerminalOutput(prevLog => [...prevLog, `Gathered ${amount} ${type}.`]);
+          return { ...prev, inventory };
+        });
       });
 
       engineRef.current.generateWorld();
       setTerminalOutput(prev => [...prev, "World generated."]);
 
-      socketRef.current.emit('join', { name: user.displayName });
-      setTerminalOutput(prev => [...prev, "Connecting to server..."]);
-
-      socketRef.current.on('init', (data) => {
-        setGameData(data);
-        setTerminalOutput(prev => [...prev, "Connection established."]);
+      socket.on('connect', () => {
+        socket.emit('join', { name: user.displayName });
+        setTerminalOutput(prev => [...prev, "Authenticated connection established."]);
       });
 
-      socketRef.current.on('playerJoined', (player) => {
+      socket.on('connect_error', (err) => {
+        setTerminalOutput(prev => [...prev, `Connection error: ${err.message}`]);
+      });
+
+      socket.on('init', (data) => {
+        setGameData(data);
+        setTerminalOutput(prev => [...prev, "World session synchronized."]);
+      });
+
+      socket.on('playerJoined', (player) => {
         setTerminalOutput(prev => [...prev, `Player ${player.name} joined.`]);
       });
 
-      socketRef.current.on('playerMoved', (data) => {
+      socket.on('playerMoved', (data) => {
         engineRef.current?.updateOtherPlayer(data.id, data);
       });
 
-      socketRef.current.on('playerLeft', (id) => {
+      socket.on('moveRejected', (data) => {
+        if (data?.position) {
+          engineRef.current?.reconcilePosition(data.position);
+        }
+        setTerminalOutput(prev => [...prev, `Move reconciled: ${data?.reason ?? 'invalid'}`]);
+      });
+
+      socket.on('tradeRejected', (data) => {
+        setTerminalOutput(prev => [...prev, `Trade not settled: ${data?.reason ?? 'disabled'}`]);
+      });
+
+      socket.on('playerLeft', (id) => {
         engineRef.current?.removeOtherPlayer(id);
       });
-    }
-  }, [user]);
+    };
+
+    void initSession();
+
+    return () => {
+      cancelled = true;
+      socketRef.current?.disconnect();
+      socketRef.current = null;
+      engineRef.current?.dispose();
+      engineRef.current = null;
+    };
+  }, [user?.uid]);
 
   if (!user) {
     return (
@@ -171,6 +280,15 @@ export default function App() {
 
       {/* HUD */}
       <div className="absolute top-4 left-4 flex flex-col gap-3 pointer-events-none z-10">
+        <div className="bg-black/60 backdrop-blur-md border border-white/10 p-3 rounded-2xl pointer-events-auto">
+          <div className="text-[10px] text-zinc-400 uppercase tracking-widest mb-2">Vitals</div>
+          <div className="space-y-2">
+            <VitalBar icon={<Heart size={12} className="text-red-500" />} value={user.vitals.health} max={user.vitals.maxHealth} color="bg-red-500" />
+            <VitalBar icon={<Utensils size={12} className="text-orange-500" />} value={user.vitals.hunger} max={user.vitals.maxHunger} color="bg-orange-500" />
+            <VitalBar icon={<Droplets size={12} className="text-blue-500" />} value={user.vitals.thirst} max={user.vitals.maxThirst} color="bg-blue-500" />
+          </div>
+        </div>
+
         <div className="bg-black/60 backdrop-blur-md border border-white/10 p-3 rounded-2xl pointer-events-auto">
           <div className="text-[10px] text-zinc-400 uppercase tracking-widest mb-0.5">Balance</div>
           <div className="text-xl font-mono font-bold text-emerald-400">${user.currency.toLocaleString()}</div>
@@ -275,28 +393,19 @@ export default function App() {
         {showSettings && (
           <Modal title="System Settings" onClose={() => setShowSettings(false)}>
             <div className="space-y-6">
-              <div>
-                <label className="text-[10px] uppercase tracking-widest text-zinc-500 font-bold mb-2 block">Alpaca API Credentials</label>
-                <div className="space-y-3">
-                  <input 
-                    type="text" 
-                    placeholder="API Key ID"
-                    className="w-full bg-zinc-900 border border-white/5 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-white/20"
-                  />
-                  <input 
-                    type="password" 
-                    placeholder="Secret Key"
-                    className="w-full bg-zinc-900 border border-white/5 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-white/20"
-                  />
+              <div className="p-4 bg-amber-500/10 border border-amber-500/20 rounded-xl">
+                <div className="text-[10px] uppercase tracking-widest text-amber-400 font-bold mb-1">
+                  Simulated Economy Mode (M1)
                 </div>
-              </div>
-              <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
-                <p className="text-xs text-emerald-400 leading-relaxed">
-                  Connecting your Alpaca account enables real-time stock trading within the persistent world. Ensure you are in a Safe Zone before trading.
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  External brokerage credentials (such as Alpaca API keys) and real-money financial settlement are disabled during simulation integration. Never enter private brokerage keys in browser client settings.
                 </p>
               </div>
-              <button className="w-full py-4 bg-white text-black font-bold rounded-xl hover:bg-zinc-200 transition-colors">
-                Save Configuration
+              <button
+                onClick={() => setShowSettings(false)}
+                className="w-full py-4 bg-white text-black font-bold rounded-xl hover:bg-zinc-200 transition-colors"
+              >
+                Close Settings
               </button>
             </div>
           </Modal>
@@ -350,7 +459,7 @@ export default function App() {
                 user.inventory.map((item: any, i: number) => (
                   <div key={i} className="p-4 bg-zinc-900 rounded-xl border border-white/5 flex justify-between">
                     <span>{item.name}</span>
-                    <span className="font-mono text-emerald-400">{item.amount}</span>
+                    <span className="font-mono text-emerald-400">{item.quantity}</span>
                   </div>
                 ))
               )}
@@ -358,26 +467,55 @@ export default function App() {
           </Modal>
         )}
         {showTrade && (
-          <Modal title="Global Exchange" onClose={() => setShowTrade(false)}>
+          <Modal title="Global Exchange (Preview)" onClose={() => setShowTrade(false)}>
             <div className="space-y-4">
+              <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-xs text-amber-300">
+                Preview UI only — authoritative DIM exchange settlement is not enabled in M1. Requests are not settled.
+              </div>
               <div className="p-4 bg-zinc-900 rounded-xl border border-white/5 flex justify-between items-center">
                 <div>
                   <div className="font-bold">AAPL</div>
-                  <div className="text-xs text-zinc-500">Apple Inc.</div>
+                  <div className="text-xs text-zinc-500">Static Reference Preview</div>
                 </div>
                 <div className="text-right">
                   <div className="text-emerald-400 font-mono">$182.41</div>
-                  <div className="text-[10px] text-emerald-500">+1.2%</div>
+                  <div className="text-[10px] text-zinc-500">Simulated UI</div>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
-                <button className="py-3 bg-emerald-500 text-black font-bold rounded-xl">Buy</button>
-                <button className="py-3 bg-zinc-800 text-white font-bold rounded-xl">Sell</button>
+                <button
+                  disabled
+                  className="py-3 bg-zinc-800 text-zinc-500 font-bold rounded-xl cursor-not-allowed"
+                >
+                  Buy (Disabled)
+                </button>
+                <button
+                  disabled
+                  className="py-3 bg-zinc-800 text-zinc-500 font-bold rounded-xl cursor-not-allowed"
+                >
+                  Sell (Disabled)
+                </button>
               </div>
             </div>
           </Modal>
         )}
       </AnimatePresence>
+    </div>
+  );
+}
+
+function VitalBar({ icon, value, max, color }: { icon: any, value: number, max: number, color: string }) {
+  const percentage = (value / max) * 100;
+  return (
+    <div className="flex items-center gap-2 w-32">
+      {icon}
+      <div className="flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden">
+        <motion.div 
+          initial={{ width: 0 }}
+          animate={{ width: `${percentage}%` }}
+          className={`h-full ${color}`}
+        />
+      </div>
     </div>
   );
 }

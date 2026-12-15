@@ -1,6 +1,6 @@
-# 🌍 TerraTrade
+# 🌍 Tradecraft
 
-TerraTrade is a high-performance, real-time 3D trading and base-building simulation. Players navigate a procedurally generated industrial landscape, trade simulated assets, and construct bases in a shared multiplayer environment.
+Tradecraft is a high-performance, real-time 3D trading and base-building simulation. Players navigate a procedurally generated industrial landscape, trade simulated assets, and construct bases in a shared multiplayer environment.
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react)
@@ -87,8 +87,8 @@ Firebase settings are automatically managed via `firebase-applet-config.json`. T
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/your-username/terratrade.git
-   cd terratrade
+   git clone https://github.com/your-username/tradecraft.git
+   cd tradecraft
    ```
 
 2. Install dependencies:

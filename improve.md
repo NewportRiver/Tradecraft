@@ -1,6 +1,6 @@
 # 🚀 Future Improvements & Debugging Guide
 
-This document outlines the roadmap for enhancing **TerraTrade**, addressing potential technical debt, and integrating advanced features.
+This document outlines the roadmap for enhancing **Tradecraft**, addressing potential technical debt, and integrating advanced features.
 
 ---
 

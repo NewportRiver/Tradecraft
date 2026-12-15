@@ -1,63 +1,134 @@
 import express from "express";
 import { createServer } from "http";
-import { Server } from "socket.io";
+import { Server, Socket } from "socket.io";
 import { createServer as createViteServer } from "vite";
 import path from "path";
+import fs from "fs";
+import {
+  SessionSecurityGuard,
+  VerifiedAuthIdentity,
+  buildAllowedOrigins,
+  isAllowedOrigin,
+  verifyFirebaseIdToken,
+} from "./src/server/security";
+
+interface AuthedSocket extends Socket {
+  data: {
+    identity?: VerifiedAuthIdentity;
+  };
+}
+
+function loadFirebaseProjectId(): string {
+  const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
+  const raw = JSON.parse(fs.readFileSync(cfgPath, "utf8")) as { projectId?: string };
+  if (!raw.projectId) {
+    throw new Error("Missing projectId in firebase-applet-config.json");
+  }
+  return raw.projectId;
+}
 
 async function startServer() {
   const app = express();
   const httpServer = createServer(app);
+  const allowedOrigins = buildAllowedOrigins(process.env);
+  const projectId = loadFirebaseProjectId();
+  const guard = new SessionSecurityGuard();
+
   const io = new Server(httpServer, {
     cors: {
-      origin: "*",
-      methods: ["GET", "POST"]
-    }
+      origin: (origin, callback) => {
+        if (isAllowedOrigin(origin, allowedOrigins)) {
+          callback(null, true);
+        } else {
+          callback(new Error("Origin not allowed by CORS policy"));
+        }
+      },
+      methods: ["GET", "POST"],
+      credentials: true,
+    },
   });
 
   const PORT = 3000;
 
-  // Game state
-  const players: Record<string, any> = {};
-  const worldObjects: any[] = [];
+  // M1-C: Enforce cryptographic Firebase ID token verification before Socket.io connection.
+  io.use(async (socket: AuthedSocket, next) => {
+    const token = socket.handshake.auth?.token;
+    const verification = await verifyFirebaseIdToken(token, { projectId });
+    if (!verification.ok) {
+      return next(new Error(`unauthorized:${verification.code}`));
+    }
+    socket.data.identity = verification.identity;
+    next();
+  });
 
-  io.on("connection", (socket) => {
-    console.log("Player connected:", socket.id);
+  io.on("connection", (socket: AuthedSocket) => {
+    const identity = socket.data.identity;
+    if (!identity) {
+      socket.disconnect(true);
+      return;
+    }
 
-    socket.on("join", (playerData) => {
-      players[socket.id] = {
-        id: socket.id,
-        position: playerData.position || { x: 0, y: 0, z: 0 },
-        rotation: playerData.rotation || { x: 0, y: 0, z: 0 },
-        name: playerData.name || "Unknown",
-        currency: 1000,
+    socket.on("join", (playerData: unknown) => {
+      const requestedName =
+        playerData && typeof playerData === "object"
+          ? (playerData as Record<string, unknown>).name
+          : undefined;
+      // Permanent identity bound to verified Firebase UID; never mints currency on join.
+      const player = guard.registerSession(identity, socket.id, requestedName);
+      const publicPlayer = {
+        id: player.charId,
+        charId: player.charId,
+        name: player.name,
+        position: player.position,
+        rotation: player.rotation,
       };
-      socket.broadcast.emit("playerJoined", players[socket.id]);
-      socket.emit("init", { players, worldObjects });
+      socket.broadcast.emit("playerJoined", publicPlayer);
+      socket.emit("init", {
+        self: publicPlayer,
+        players: guard.publicSnapshot(),
+        worldObjects: [],
+        persistenceMode: "session_ephemeral_m1",
+      });
     });
 
-    socket.on("move", (moveData) => {
-      if (players[socket.id]) {
-        players[socket.id].position = moveData.position;
-        players[socket.id].rotation = moveData.rotation;
-        socket.broadcast.emit("playerMoved", {
-          id: socket.id,
-          position: moveData.position,
-          rotation: moveData.rotation
-        });
+    socket.on("move", (moveData: unknown) => {
+      const res = guard.validateAndApplyMove(identity.uid, moveData);
+      if (!res.ok) {
+        if (res.code !== "rate_limited") {
+          socket.emit("moveRejected", {
+            code: res.code,
+            reason: res.reason,
+            position: res.authoritativePosition,
+          });
+        }
+        return;
       }
+      socket.broadcast.emit("playerMoved", {
+        id: identity.charId,
+        position: res.position,
+        rotation: res.rotation,
+      });
+    });
+
+    // M1-C: Reject unvalidated/prototype trades cleanly; never emit false 'tradeExecuted'.
+    socket.on("trade", (tradeData: unknown) => {
+      const result = guard.validateTradeRequest(identity.uid, tradeData);
+      socket.emit("tradeRejected", result);
+    });
+
+    // M1-C: Reject unauthorized client world mutation events until authoritative M2/M3 commands exist.
+    socket.on("worldModify", () => {
+      socket.emit("worldModifyRejected", {
+        ok: false,
+        code: "unauthorized_world_modify",
+        reason: "Direct client world mutations are disabled; authoritative simulation commands arrive in M2/M3.",
+      });
     });
 
     socket.on("disconnect", () => {
-      console.log("Player disconnected:", socket.id);
-      delete players[socket.id];
-      io.emit("playerLeft", socket.id);
-    });
-
-    // Stock trading events
-    socket.on("trade", (tradeData) => {
-      // Handle trade logic here
-      console.log("Trade request:", tradeData);
-      io.emit("tradeExecuted", tradeData);
+      if (guard.disconnectSocket(identity.uid, socket.id)) {
+        io.emit("playerLeft", identity.charId);
+      }
     });
   });
 
@@ -76,7 +147,7 @@ async function startServer() {
   }
 
   httpServer.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+    console.log(`Server running on http://localhost:${PORT} (M1 auth-hardened, ephemeral session map)`);
   });
 }
 

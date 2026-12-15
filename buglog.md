@@ -1,6 +1,13 @@
 # Bug Log
 
-This file tracks all identified bugs, their status, and the fixes applied to the **TerraTrade** project.
+This file tracks all identified bugs, their status, and the fixes applied to the **Tradecraft** project.
+
+---
+
+## [2026-03-23] - Game Not Loading
+- **Bug**: The application fails to load the game world/engine after login.
+- **Fix**: Identified a runtime crash caused by missing `vitals` data for existing users in Firestore. Implemented a migration check in the authentication hook to initialize vitals for legacy accounts.
+- **Status**: ✅ Fixed (Pending Verification)
 
 ---
 

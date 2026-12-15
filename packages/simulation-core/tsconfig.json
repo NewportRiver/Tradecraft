@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022"],
+    "types": [],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": [
+    "src/env.d.ts",
+    "src/sim/**/*.ts",
+    "src/persist/**/*.ts",
+    "src/adapters/coordinates.ts",
+    "src/adapters/spatial.ts",
+    "src/tests/**/*.ts",
+    "src/index.ts"
+  ],
+  "exclude": [
+    "src/adapters/browserStorage.ts"
+  ]
+}

@@ -1,0 +1,95 @@
+=== M1-F REPRODUCIBLE VERIFICATION EXECUTION LOG ===
+Date (UTC): 2026-12-15T18:41:54Z
+Node: v22.24.0
+npm: 10.9.9
+
+--- [1/5] Strict Zero-DOM Simulation Core Typecheck: npm run typecheck:sim ---
+
+> tradecraft@0.0.0 typecheck:sim
+> tsc -p packages/simulation-core/tsconfig.json
+
+EXIT_CODE=0
+
+--- [2/5] Isolated Browser Storage Adapter Typecheck: npx tsc -p packages/simulation-core/tsconfig.browser.json ---
+EXIT_CODE=0
+
+--- [3/5] Root Workspace Typecheck: npm run lint ---
+
+> tradecraft@0.0.0 lint
+> tsc --noEmit
+
+EXIT_CODE=0
+
+--- [4/5] Full Vitest Suite (Verbose): npx vitest run --reporter=verbose ---
+
+ RUN  v5.1.2 /app/applet
+
+ ✓ tests/simulation-equivalence.test.ts > M1-D: @newportriver/simulation-core behavioral equivalence & conservation > passes the complete Dimensius T0, T1-T7, T9-T17 acceptance suite including 10,000-action stress test 1219ms
+ ✓ tests/simulation-equivalence.test.ts > M1-D: @newportriver/simulation-core behavioral equivalence & conservation > preserves CHUNK = 16, GEN_VERSION = 1, and deterministic 32x32 (2x2 chunk) generation 6ms
+ ✓ tests/simulation-equivalence.test.ts > M1-D: @newportriver/simulation-core behavioral equivalence & conservation > preserves exact financial conservation and DIM denomination equivalence (100,000,000 µDIM = $100.00 genesis) 1ms
+ ✓ tests/simulation-equivalence.test.ts > M1-D: @newportriver/simulation-core behavioral equivalence & conservation > preserves historical Dimensius v1 save bundle compatibility with zero material or financial drift 4ms
+ ✓ tests/security-hardening.test.ts > M1-C: TerraTrade Security Hardening Verification > verifies valid RS256 Firebase ID tokens and derives deterministic permanent charId 7ms
+ ✓ tests/security-hardening.test.ts > M1-C: TerraTrade Security Hardening Verification > rejects missing, expired, wrong-audience, wrong-issuer, and signature-tampered tokens 4ms
+ ✓ tests/security-hardening.test.ts > M1-C: TerraTrade Security Hardening Verification > blocks unauthorized cross-origin requests (replaces wildcard CORS) 1ms
+ ✓ tests/security-hardening.test.ts > M1-C: TerraTrade Security Hardening Verification > enforces movement validation, anti-teleport speed ceiling, and display name sanitization 2ms
+ ✓ tests/security-hardening.test.ts > M1-C: TerraTrade Security Hardening Verification > rejects duplicate transaction IDs and never falsely reports unsettled prototype trades as settled 1ms
+ ✓ tests/security-hardening.test.ts > M1-C: TerraTrade Security Hardening Verification > ensures vite.config.ts does not expose GEMINI_API_KEY into client bundles 1ms
+ ✓ tests/coordinates-spatial.test.ts > M1 Canonical Coordinates & Orientation Adapters > enforces approved clockwise yaw convention: N=0°, E=90°, S=180°, W=270° 4ms
+ ✓ tests/coordinates-spatial.test.ts > M1 Canonical Coordinates & Orientation Adapters > preserves Dimensius sprite orientation (0=S, 1=N, 2=W, 3=E) without modifying legacy data 1ms
+ ✓ tests/coordinates-spatial.test.ts > M1 Canonical Coordinates & Orientation Adapters > round-trips fractional & negative-Z coordinates across Three.js, Phaser 2D, and UE5 adapters 2ms
+ ✓ tests/coordinates-spatial.test.ts > M1 Canonical Coordinates & Orientation Adapters > round-trips WGS84 <-> Newport, NC local ENU with sub-millimeter precision 1ms
+ ✓ tests/coordinates-spatial.test.ts > M1 Lightweight 3D Spatial Occupancy & Multilayer Construction Validation > supports non-cubic dimensions (<1m and >1m) and allows placing a wall directly on top of a constructed floor 2ms
+
+ Test Files  3 passed (3)
+      Tests  15 passed (15)
+   Start at  18:42:25
+   Duration  2.41s (tests 85%, import 10%, transform 3%, worker 1%)
+
+    Isolate  3 workers spawned · ~295ms startup each (spawn + environment, per file)
+             at least ~590ms faster with isolate: false — reuses workers across files instead of one per file
+
+EXIT_CODE=0
+
+--- [5/5] Production Build: npm run build ---
+
+> tradecraft@0.0.0 build
+> vite build && esbuild server.ts --bundle --platform=node --outfile=dist/server.cjs --format=cjs
+
+vite v6.4.1 building for production...
+transforming...
+✓ 2133 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                     0.41 kB │ gzip:   0.28 kB
+dist/assets/index-CqYB4FLL.css     23.83 kB │ gzip:   4.93 kB
+dist/assets/index-BsbkPI2A.js   1,650.31 kB │ gzip: 445.30 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 8.10s
+▲ [WARNING] "esbuild" should be marked as external for use with "require.resolve" [require-resolve-not-external]
+
+    node_modules/vite/node_modules/esbuild/lib/main.js:1656:36:
+      1656 │   const libMainJS = require.resolve("esbuild");
+           ╵                                     ~~~~~~~~~
+
+▲ [WARNING] "esbuild" should be marked as external for use with "require.resolve" [require-resolve-not-external]
+
+    node_modules/esbuild/lib/main.js:1946:36:
+      1946 │   const libMainJS = require.resolve("esbuild");
+           ╵                                     ~~~~~~~~~
+
+▲ [WARNING] The glob pattern require("../lightningcss.*.node") did not match any files [empty-glob]
+
+    node_modules/lightningcss/node/index.js:20:19:
+      20 │   native = require(`../lightningcss.${parts.join('-')}.node`);
+         ╵                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+3 warnings
+
+  dist/server.cjs  5.7mb ⚠️
+
+⚡ Done in 497ms
+EXIT_CODE=0

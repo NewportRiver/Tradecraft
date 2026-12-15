@@ -1,6 +1,32 @@
 # Changelog
 
-All notable changes to the **TerraTrade** project will be documented in this file.
+All notable changes to the **Tradecraft** project will be documented in this file.
+
+---
+
+## [1.5.0] - 2026-03-23
+
+### 🚀 Added
+- **Survival Vitals**: Implemented Health, Hunger, and Thirst systems with real-time decay and regeneration logic.
+- **Survival HUD**: Added a dedicated vitals panel to the HUD for monitoring player well-being.
+- **Resource Gathering**:
+  - Procedural spawning of Wood (Trees), Stone (Rocks), and Metal resource nodes.
+  - Interactive gathering mechanic using the `E` key.
+  - Visual feedback for gathering (scaling nodes).
+- **Survival Documentation**: Created `SURVIVAL_PLAN.md` to outline the integration of survival, building, and economic mechanics.
+- **Unreal Engine Research**: Created `UNREAL_MIGRATION.md` to document the strategy for transitioning the project to Unreal Engine 5 using C++ and Blueprints.
+
+### 🛠️ Technical Changes
+- **`src/types.ts`**: Defined new interfaces for `PlayerVitals`, `InventoryItem`, and `ResourceNode`.
+- **`src/game/engine.ts`**: Added `resourceNodes` management, `interact()` logic, and procedural resource spawning.
+- **`src/App.tsx`**: Implemented vitals decay interval, HUD components for bars, and inventory update logic for gathered resources.
+
+---
+
+## [1.4.0] - 2026-03-21
+
+### 🚀 Added
+- **Project Rebranding**: Officially renamed the project from **TerraTrade** to **Tradecraft**. Updated all documentation, metadata, and package configurations to reflect the new name.
 
 ---
 
