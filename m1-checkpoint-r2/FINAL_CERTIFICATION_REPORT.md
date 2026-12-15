@@ -22,4 +22,11 @@ Simulation test output confirms the extracted equivalence suite and conservation
 
 Dependency vulnerabilities: independent npm audit reported 22 total (2 low, 6 moderate, 11 high, 3 critical). No audit remediation was performed.
 
+Git checkpoint:
+- Branch: `integration/m1-simulation-extraction`
+- Local commit: `d74fcceff681f1799ac65c04ead8870a003b62df`
+- Verified remote commit: `d74fcceff681f1799ac65c04ead8870a003b62df`
+- Remote branch contents were fetched and matched the local commit.
+- Main was not modified.
+
 Previous m1-checkpoint and m1-checkpoint-r1 evidence remain preserved. No M1.1 security remediation, M2 work, survival implementation, production deployment, Firestore deployment, or main-branch modification was performed.
