@@ -15,7 +15,7 @@ Certification gates:
 - Frontend Vite build: PASS.
 - Server esbuild bundle: PASS.
 - Server syntax check: PASS.
-- Isolated server startup smoke test: PASS; HTTP 200 root and health probes.
+- Isolated server startup smoke test: PASS; Android/Termux startup succeeded without production credentials, and HTTP 200 root and health probes succeeded on configured port 3000. `PORT=4179` was observed to be ignored and is documented as a deferred configuration improvement in `ANDROID_COMPATIBILITY.md`; no port configuration was changed.
 - Browser/physical Android gameplay: NOT EXECUTED.
 
 Simulation test output confirms the extracted equivalence suite and conservation assertions passed. The tests exercise the stated ledger/world behavior, rollback/replay protection, save compatibility, coordinate/spatial validation, and security helpers. Reference fingerprints and genesis balance are asserted by the suite and were not altered; no unexplained discrepancies were reported.
