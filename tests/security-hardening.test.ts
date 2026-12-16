@@ -146,4 +146,12 @@ describe("M1-C: TerraTrade Security Hardening Verification", () => {
     const viteCfg = fs.readFileSync(path.resolve(process.cwd(), "vite.config.ts"), "utf8");
     expect(viteCfg).not.toContain("GEMINI_API_KEY");
   });
+
+  it("ensures src/App.tsx contains zero client-side Firestore currency or inventory write calls", () => {
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), "src/App.tsx"), "utf8");
+    expect(appSrc).not.toContain("setDoc(");
+    expect(appSrc).not.toContain("updateDoc(");
+    expect(appSrc).not.toContain("currency: 1000");
+  });
 });
+

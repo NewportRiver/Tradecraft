@@ -1,5 +1,6 @@
-// M1-C TerraTrade Security Module — isolated, independently testable auth, validation,
-// anti-teleport movement checks, duplicate-transaction protection, and CORS policy.
+// M1.1 TerraTrade Security Module — isolated, independently testable auth,
+// validated PORT parsing, session lifecycle & eviction, token expiry/reauth,
+// anti-teleport movement checks, rate limiting, duplicate-tx protection, and CORS policy.
 import crypto from "node:crypto";
 
 export interface VerifiedAuthIdentity {
@@ -7,6 +8,7 @@ export interface VerifiedAuthIdentity {
   charId: string;
   email?: string;
   name?: string;
+  expSec?: number;
 }
 
 export interface Vec3 {
@@ -33,22 +35,109 @@ export interface ValidationFailure {
   reason: string;
 }
 
+export interface SessionContext {
+  socketId: string;
+  sessionId: string;
+}
+
 export type MoveValidationResult =
   | { ok: true; position: Vec3; rotation: Vec3 }
   | (ValidationFailure & { authoritativePosition?: Vec3 });
 
 export interface TradeValidationResult {
-  ok: false; // M1 restriction: no authoritative settlement yet — never falsely report settled
+  ok: false; // M1/M1.1 restriction: no authoritative settlement yet — never falsely report settled
   settled: false;
-  code: "invalid_payload" | "duplicate_transaction" | "settlement_not_enabled";
+  code:
+    | "invalid_payload"
+    | "duplicate_transaction"
+    | "settlement_not_enabled"
+    | "unregistered_session"
+    | "stale_session"
+    | "token_expired";
   reason: string;
   txId?: string;
 }
 
-// ---- Permanent character ID derivation (deterministic per Firebase UID, never socket.id) --------
+export interface TestAuthConfig {
+  projectId: string;
+  publicKeyResolver: (kid: string) => Promise<crypto.KeyObject | undefined>;
+  nowSecProvider?: () => number;
+}
+
+export class InvalidPortError extends Error {
+  readonly code = "invalid_port";
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidPortError";
+  }
+}
+
+// ---- Strict PORT environment variable parsing & validation ------------------------------------
+
+export function parseServerPort(
+  rawPort: string | number | undefined,
+  options: { defaultPort?: number; allowEphemeral?: boolean } = {}
+): number {
+  const defaultPort = options.defaultPort ?? 3000;
+  const allowEphemeral = options.allowEphemeral ?? false;
+  const minPort = allowEphemeral ? 0 : 1;
+
+  if (rawPort === undefined || rawPort === null) {
+    return defaultPort;
+  }
+
+  let parsed: number;
+  if (typeof rawPort === "number") {
+    if (!Number.isInteger(rawPort)) {
+      throw new InvalidPortError(`Invalid PORT value '${rawPort}': must be an integer.`);
+    }
+    parsed = rawPort;
+  } else if (typeof rawPort === "string") {
+    const trimmed = rawPort.trim();
+    if (trimmed === "") {
+      return defaultPort;
+    }
+    if (!/^\d+$/.test(trimmed)) {
+      throw new InvalidPortError(
+        `Invalid PORT value '${trimmed}': must be a base-10 integer between ${minPort} and 65535.`
+      );
+    }
+    parsed = Number(trimmed);
+  } else {
+    throw new InvalidPortError("Invalid PORT value: expected string or integer.");
+  }
+
+  if (!Number.isSafeInteger(parsed) || parsed < minPort || parsed > 65535) {
+    throw new InvalidPortError(
+      `Invalid PORT value '${parsed}': must be between ${minPort} and 65535.`
+    );
+  }
+
+  return parsed;
+}
+
+// ---- Guard blocking test-only auth configuration in production --------------------------------
+
+export function validateTestAuthConfig(
+  testAuth: TestAuthConfig | undefined,
+  nodeEnv: string | undefined = process.env.NODE_ENV
+): void {
+  if (!testAuth) return;
+  if (nodeEnv === "production") {
+    throw new Error(
+      "Test authentication configuration is strictly forbidden when NODE_ENV=production."
+    );
+  }
+}
+
+// ---- Permanent character ID derivation (deterministic per Firebase UID, never socket.id) ------
 
 export function derivePermanentCharId(uid: string): string {
-  const hash = crypto.createHash("sha256").update(`tradecraft:char:${uid}`).digest("hex").slice(0, 12);
+  const hash = crypto
+    .createHash("sha256")
+    .update(`tradecraft:char:${uid}`)
+    .digest("hex")
+    .slice(0, 12);
   return `chr_${hash}`;
 }
 
@@ -61,19 +150,29 @@ export function sanitizeDisplayName(raw: unknown, fallback = "Citizen"): string 
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
-// ---- Strict Origin / CORS Validation (eliminates wildcard '*' on authenticated sockets) ---------
+// ---- Strict Origin / CORS Validation (eliminates wildcard '*' on authenticated sockets) -------
 
-export function buildAllowedOrigins(env: Record<string, string | undefined> = process.env): Set<string> {
+export function buildAllowedOrigins(
+  env: Record<string, string | undefined> = process.env,
+  listenPort?: number
+): Set<string> {
   const allowed = new Set<string>([
     "http://localhost:3000",
     "http://127.0.0.1:3000",
     "https://localhost:3000",
   ]);
+  if (typeof listenPort === "number" && Number.isInteger(listenPort) && listenPort > 0) {
+    allowed.add(`http://localhost:${listenPort}`);
+    allowed.add(`http://127.0.0.1:${listenPort}`);
+    allowed.add(`https://localhost:${listenPort}`);
+  }
   const addUrl = (raw?: string) => {
     if (!raw) return;
     try {
       allowed.add(new URL(raw).origin);
-    } catch { /* ignore malformed env entry */ }
+    } catch {
+      /* ignore malformed env entry */
+    }
   };
   addUrl(env.APP_URL);
   if (env.ALLOWED_ORIGINS) {
@@ -101,7 +200,7 @@ export function isAllowedOrigin(
   return false;
 }
 
-// ---- Firebase ID Token Cryptographic Verification (RS256 against Google JWKS, zero secrets) -----
+// ---- Firebase ID Token Cryptographic Verification (RS256 against Google JWKS, zero secrets) ---
 
 interface GoogleJwk {
   kid: string;
@@ -130,7 +229,9 @@ function decodeBase64UrlJson<T>(segment: string): T | null {
   }
 }
 
-async function fetchGooglePublicKeys(fetchFn: typeof fetch = fetch): Promise<Map<string, crypto.KeyObject>> {
+async function fetchGooglePublicKeys(
+  fetchFn: typeof fetch = fetch
+): Promise<Map<string, crypto.KeyObject>> {
   const now = Date.now();
   if (jwksCache.keys.size > 0 && now < jwksCache.expiresAtMs) {
     return jwksCache.keys;
@@ -189,10 +290,18 @@ export async function verifyFirebaseIdToken(
   }>(payloadSeg);
 
   if (!header || !payload) {
-    return { ok: false, code: "malformed_token", reason: "Unable to decode JWT header or payload." };
+    return {
+      ok: false,
+      code: "malformed_token",
+      reason: "Unable to decode JWT header or payload.",
+    };
   }
   if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
-    return { ok: false, code: "invalid_alg", reason: "Unsupported JWT algorithm or missing key ID." };
+    return {
+      ok: false,
+      code: "invalid_alg",
+      reason: "Unsupported JWT algorithm or missing key ID.",
+    };
   }
 
   const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
@@ -204,12 +313,20 @@ export async function verifyFirebaseIdToken(
     return { ok: false, code: "invalid_issuer", reason: "Token issuer mismatch." };
   }
   if (typeof payload.sub !== "string" || payload.sub.length === 0 || payload.sub.length > 128) {
-    return { ok: false, code: "invalid_subject", reason: "Token subject (uid) is missing or invalid." };
+    return {
+      ok: false,
+      code: "invalid_subject",
+      reason: "Token subject (uid) is missing or invalid.",
+    };
   }
-  if (typeof payload.exp !== "number" || payload.exp <= nowSec) {
+  if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
     return { ok: false, code: "token_expired", reason: "Authentication token has expired." };
   }
-  if (typeof payload.iat !== "number" || payload.iat > nowSec + 300) {
+  if (
+    typeof payload.iat !== "number" ||
+    !Number.isFinite(payload.iat) ||
+    payload.iat > nowSec + 300
+  ) {
     return { ok: false, code: "invalid_iat", reason: "Token issued-at timestamp is invalid." };
   }
 
@@ -222,7 +339,11 @@ export async function verifyFirebaseIdToken(
       keyObj = keys.get(header.kid);
     }
   } catch {
-    return { ok: false, code: "key_lookup_failed", reason: "Could not retrieve signing certificates." };
+    return {
+      ok: false,
+      code: "key_lookup_failed",
+      reason: "Could not retrieve signing certificates.",
+    };
   }
 
   if (!keyObj) {
@@ -233,7 +354,11 @@ export async function verifyFirebaseIdToken(
   const signature = Buffer.from(sigSeg, "base64url");
   const validSig = crypto.verify("RSA-SHA256", signingInput, keyObj, signature);
   if (!validSig) {
-    return { ok: false, code: "invalid_signature", reason: "Token signature verification failed." };
+    return {
+      ok: false,
+      code: "invalid_signature",
+      reason: "Token signature verification failed.",
+    };
   }
 
   return {
@@ -243,11 +368,12 @@ export async function verifyFirebaseIdToken(
       charId: derivePermanentCharId(payload.sub),
       email: typeof payload.email === "string" ? payload.email : undefined,
       name: typeof payload.name === "string" ? sanitizeDisplayName(payload.name) : undefined,
+      expSec: payload.exp,
     },
   };
 }
 
-// ---- Numeric & Coordinate Validators ------------------------------------------------------------
+// ---- Numeric & Coordinate Validators ----------------------------------------------------------
 
 const WORLD_BOUND_M = 500; // Matches current TerraTrade 1000x1000 ground plane [-500, +500]
 const MAX_ELEVATION_M = 200;
@@ -259,57 +385,268 @@ export function isValidVec3(v: unknown): v is Vec3 {
   if (!v || typeof v !== "object") return false;
   const o = v as Record<string, unknown>;
   return (
-    typeof o.x === "number" && Number.isFinite(o.x) &&
-    typeof o.y === "number" && Number.isFinite(o.y) &&
-    typeof o.z === "number" && Number.isFinite(o.z)
+    typeof o.x === "number" &&
+    Number.isFinite(o.x) &&
+    typeof o.y === "number" &&
+    Number.isFinite(o.y) &&
+    typeof o.z === "number" &&
+    Number.isFinite(o.z)
   );
 }
 
-// ---- Authoritative Session Player & Transaction Guard -------------------------------------------
+// ---- Authoritative Session Lifecycle, Eviction, Rate Limiting & Transaction Guard -------------
 
 export interface AuthoritativePlayerRecord {
   uid: string;
   charId: string;
   socketId: string;
+  sessionId: string;
+  sessionGeneration: number;
+  tokenExpSec: number;
   name: string;
   position: Vec3;
   rotation: Vec3;
   lastMoveAtMs: number;
   joinedAtMs: number;
+  authenticatedAtMs: number;
+  eventWindowStartMs: number;
+  eventCountInWindow: number;
+}
+
+export interface EvictedSessionInfo {
+  socketId: string;
+  sessionId: string;
+  generation: number;
+}
+
+export interface SessionRegistrationResult {
+  record: AuthoritativePlayerRecord;
+  evicted?: EvictedSessionInfo;
+}
+
+export interface SessionSecurityGuardOptions {
+  maxEventsPerSecond?: number;
 }
 
 export class SessionSecurityGuard {
   playersByUid = new Map<string, AuthoritativePlayerRecord>();
+  lastKnownPositionByUid = new Map<string, { position: Vec3; rotation: Vec3; name: string }>();
+  generationByUid = new Map<string, number>();
   seenTxIds = new Map<string, Set<string>>();
   private readonly maxSeenTxPerUser = 500;
+  private readonly maxEventsPerSecond: number;
 
-  registerSession(identity: VerifiedAuthIdentity, socketId: string, requestedName?: unknown, nowMs = Date.now()): AuthoritativePlayerRecord {
+  constructor(options: SessionSecurityGuardOptions = {}) {
+    this.maxEventsPerSecond = options.maxEventsPerSecond ?? 25;
+  }
+
+  /**
+   * Registers a verified session, enforcing strict single-active-session semantics per UID.
+   * Atomically replaces any previous active session and returns evicted socket metadata so the
+   * server can notify and disconnect the superseded socket without racing against the new session.
+   */
+  registerSessionWithEviction(
+    identity: VerifiedAuthIdentity,
+    socketId: string,
+    requestedName?: unknown,
+    nowMs = Date.now()
+  ): SessionRegistrationResult {
     const existing = this.playersByUid.get(identity.uid);
-    const name = sanitizeDisplayName(requestedName ?? identity.name ?? existing?.name, "Citizen");
-    const rec: AuthoritativePlayerRecord = {
+    const archived = this.lastKnownPositionByUid.get(identity.uid);
+    const nextGeneration = (this.generationByUid.get(identity.uid) ?? 0) + 1;
+    this.generationByUid.set(identity.uid, nextGeneration);
+
+    let evicted: EvictedSessionInfo | undefined;
+    if (existing && existing.socketId !== socketId) {
+      evicted = {
+        socketId: existing.socketId,
+        sessionId: existing.sessionId,
+        generation: existing.sessionGeneration,
+      };
+    }
+
+    const sessionId = `sess_${crypto.randomBytes(8).toString("hex")}`;
+    const name = sanitizeDisplayName(
+      requestedName ?? identity.name ?? existing?.name ?? archived?.name,
+      "Citizen"
+    );
+    const tokenExpSec = identity.expSec ?? Math.floor(nowMs / 1000) + 3600;
+
+    const priorPos = existing?.position ?? archived?.position;
+    const priorRot = existing?.rotation ?? archived?.rotation;
+
+    const record: AuthoritativePlayerRecord = {
       uid: identity.uid,
       charId: identity.charId,
       socketId,
+      sessionId,
+      sessionGeneration: nextGeneration,
+      tokenExpSec,
       name,
       // Preserve last known authoritative position on reconnect within same server uptime; never mint currency
-      position: existing ? { ...existing.position } : { x: 0, y: 5, z: 0 },
-      rotation: existing ? { ...existing.rotation } : { x: 0, y: 0, z: 0 },
+      position: priorPos ? { ...priorPos } : { x: 0, y: 5, z: 0 },
+      rotation: priorRot ? { ...priorRot } : { x: 0, y: 0, z: 0 },
       lastMoveAtMs: nowMs,
       joinedAtMs: existing?.joinedAtMs ?? nowMs,
+      authenticatedAtMs: nowMs,
+      eventWindowStartMs: nowMs,
+      eventCountInWindow: 0,
     };
-    this.playersByUid.set(identity.uid, rec);
-    return rec;
+
+    this.playersByUid.set(identity.uid, record);
+    return { record, evicted };
   }
 
-  disconnectSocket(uid: string, socketId: string): boolean {
+  registerSession(
+    identity: VerifiedAuthIdentity,
+    socketId: string,
+    requestedName?: unknown,
+    nowMs = Date.now()
+  ): AuthoritativePlayerRecord {
+    return this.registerSessionWithEviction(identity, socketId, requestedName, nowMs).record;
+  }
+
+  isActiveSession(uid: string, socketId: string, sessionId: string): boolean {
+    const rec = this.playersByUid.get(uid);
+    return Boolean(rec && rec.socketId === socketId && rec.sessionId === sessionId);
+  }
+
+  assertActiveSession(
+    uid: string,
+    socketId: string,
+    sessionId: string,
+    nowMs = Date.now()
+  ): { ok: true; record: AuthoritativePlayerRecord } | ValidationFailure {
+    const rec = this.playersByUid.get(uid);
+    if (!rec) {
+      return { ok: false, code: "unregistered_session", reason: "Session has not joined." };
+    }
+    if (rec.socketId !== socketId || rec.sessionId !== sessionId) {
+      return {
+        ok: false,
+        code: "stale_session",
+        reason: "Session has been superseded or evicted.",
+      };
+    }
+    const nowSec = Math.floor(nowMs / 1000);
+    if (nowSec >= rec.tokenExpSec) {
+      return {
+        ok: false,
+        code: "token_expired",
+        reason: "Authentication token has expired; reauthentication required.",
+      };
+    }
+    return { ok: true, record: rec };
+  }
+
+  updateDisplayName(
+    uid: string,
+    socketId: string,
+    sessionId: string,
+    requestedName: unknown,
+    nowMs = Date.now()
+  ): { ok: true; record: AuthoritativePlayerRecord } | ValidationFailure {
+    const check = this.assertActiveSession(uid, socketId, sessionId, nowMs);
+    if (!check.ok) return check;
+    if (requestedName !== undefined) {
+      check.record.name = sanitizeDisplayName(requestedName, check.record.name);
+    }
+    return { ok: true, record: check.record };
+  }
+
+  /**
+   * Reauthenticates an existing active session with a fresh verified token for the same UID.
+   * Evicted/stale sockets cannot resurrect themselves via reauthentication.
+   */
+  reauthenticateSession(
+    uid: string,
+    socketId: string,
+    sessionId: string,
+    newIdentity: VerifiedAuthIdentity,
+    nowMs = Date.now()
+  ): { ok: true; record: AuthoritativePlayerRecord } | ValidationFailure {
+    if (newIdentity.uid !== uid) {
+      return {
+        ok: false,
+        code: "identity_mismatch",
+        reason: "Reauthentication token subject does not match active session identity.",
+      };
+    }
+    const rec = this.playersByUid.get(uid);
+    if (!rec) {
+      return { ok: false, code: "unregistered_session", reason: "Session is no longer active." };
+    }
+    if (rec.socketId !== socketId || rec.sessionId !== sessionId) {
+      return {
+        ok: false,
+        code: "stale_session",
+        reason: "Evicted or stale session cannot reauthenticate.",
+      };
+    }
+    const nowSec = Math.floor(nowMs / 1000);
+    const nextExp = newIdentity.expSec ?? nowSec + 3600;
+    if (nextExp <= nowSec) {
+      return {
+        ok: false,
+        code: "token_expired",
+        reason: "Reauthentication token is already expired.",
+      };
+    }
+    rec.tokenExpSec = nextExp;
+    rec.authenticatedAtMs = nowMs;
+    return { ok: true, record: rec };
+  }
+
+  /**
+   * Disconnect cleanup guarded by both socketId and sessionId.
+   * Guarantees that a delayed disconnect from an evicted older socket NEVER invalidates
+   * or removes a newer authorized session (concurrent session race protection).
+   */
+  disconnectSocket(uid: string, socketId: string, sessionId?: string): boolean {
     const rec = this.playersByUid.get(uid);
     if (!rec || rec.socketId !== socketId) return false;
+    if (sessionId !== undefined && rec.sessionId !== sessionId) return false;
+    this.lastKnownPositionByUid.set(uid, {
+      position: { ...rec.position },
+      rotation: { ...rec.rotation },
+      name: rec.name,
+    });
     this.playersByUid.delete(uid);
     return true;
   }
 
-  publicSnapshot(): Record<string, { id: string; charId: string; name: string; position: Vec3; rotation: Vec3 }> {
-    const out: Record<string, { id: string; charId: string; name: string; position: Vec3; rotation: Vec3 }> = {};
+  checkEventRateLimit(
+    uid: string,
+    socketId: string,
+    sessionId: string,
+    nowMs = Date.now()
+  ): { ok: true; record: AuthoritativePlayerRecord } | ValidationFailure {
+    const check = this.assertActiveSession(uid, socketId, sessionId, nowMs);
+    if (!check.ok) return check;
+    const rec = check.record;
+    if (nowMs - rec.eventWindowStartMs >= 1000) {
+      rec.eventWindowStartMs = nowMs;
+      rec.eventCountInWindow = 0;
+    }
+    rec.eventCountInWindow += 1;
+    if (rec.eventCountInWindow > this.maxEventsPerSecond) {
+      return {
+        ok: false,
+        code: "rate_limited",
+        reason: `Event rate limit (${this.maxEventsPerSecond}/s) exceeded.`,
+      };
+    }
+    return { ok: true, record: rec };
+  }
+
+  publicSnapshot(): Record<
+    string,
+    { id: string; charId: string; name: string; position: Vec3; rotation: Vec3 }
+  > {
+    const out: Record<
+      string,
+      { id: string; charId: string; name: string; position: Vec3; rotation: Vec3 }
+    > = {};
     for (const p of this.playersByUid.values()) {
       out[p.charId] = {
         id: p.charId,
@@ -322,17 +659,47 @@ export class SessionSecurityGuard {
     return out;
   }
 
-  validateAndApplyMove(uid: string, payload: unknown, nowMs = Date.now()): MoveValidationResult {
-    const player = this.playersByUid.get(uid);
-    if (!player) {
-      return { ok: false, code: "unregistered_session", reason: "Session has not joined." };
+  validateAndApplyMove(
+    uid: string,
+    payload: unknown,
+    nowMs = Date.now(),
+    sessionCtx?: SessionContext
+  ): MoveValidationResult {
+    let player: AuthoritativePlayerRecord | undefined;
+    if (sessionCtx) {
+      const check = this.assertActiveSession(
+        uid,
+        sessionCtx.socketId,
+        sessionCtx.sessionId,
+        nowMs
+      );
+      if (!check.ok) {
+        return check;
+      }
+      player = check.record;
+    } else {
+      player = this.playersByUid.get(uid);
+      if (!player) {
+        return { ok: false, code: "unregistered_session", reason: "Session has not joined." };
+      }
     }
+
     if (!payload || typeof payload !== "object") {
-      return { ok: false, code: "invalid_payload", reason: "Move payload must be an object.", authoritativePosition: { ...player.position } };
+      return {
+        ok: false,
+        code: "invalid_payload",
+        reason: "Move payload must be an object.",
+        authoritativePosition: { ...player.position },
+      };
     }
     const p = payload as Record<string, unknown>;
     if (!isValidVec3(p.position)) {
-      return { ok: false, code: "invalid_coordinates", reason: "Move position must contain finite x, y, z numbers.", authoritativePosition: { ...player.position } };
+      return {
+        ok: false,
+        code: "invalid_coordinates",
+        reason: "Move position must contain finite x, y, z numbers.",
+        authoritativePosition: { ...player.position },
+      };
     }
     const pos = p.position;
     if (
@@ -341,14 +708,26 @@ export class SessionSecurityGuard {
       pos.y < MIN_ELEVATION_M ||
       pos.y > MAX_ELEVATION_M
     ) {
-      return { ok: false, code: "out_of_bounds", reason: "Move position exceeds world bounds.", authoritativePosition: { ...player.position } };
+      return {
+        ok: false,
+        code: "out_of_bounds",
+        reason: "Move position exceeds world bounds.",
+        authoritativePosition: { ...player.position },
+      };
     }
-    const rot: Vec3 = isValidVec3(p.rotation) ? { x: p.rotation.x, y: p.rotation.y, z: p.rotation.z } : { x: 0, y: 0, z: 0 };
+    const rot: Vec3 = isValidVec3(p.rotation)
+      ? { x: p.rotation.x, y: p.rotation.y, z: p.rotation.z }
+      : { x: 0, y: 0, z: 0 };
 
     // Rate limit excessive client emit spam (> 40 Hz -> drop quietly without moving)
     const elapsedMs = Math.max(0, nowMs - player.lastMoveAtMs);
     if (elapsedMs < 25) {
-      return { ok: false, code: "rate_limited", reason: "Movement updates throttled.", authoritativePosition: { ...player.position } };
+      return {
+        ok: false,
+        code: "rate_limited",
+        reason: "Movement updates throttled.",
+        authoritativePosition: { ...player.position },
+      };
     }
 
     const dx = pos.x - player.position.x;
@@ -372,30 +751,82 @@ export class SessionSecurityGuard {
   }
 
   /**
-   * Hardened M1 trade handler:
+   * Hardened M1/M1.1 trade handler:
+   * - Verifies active, non-expired session when sessionCtx is supplied
    * - Validates strict payload structure & positive integer quantities
    * - Rejects duplicate transaction IDs (idempotency guard)
    * - Refuses to represent unsettled prototype trades as settled authoritative transactions
    */
-  validateTradeRequest(uid: string, payload: unknown): TradeValidationResult {
-    if (!this.playersByUid.has(uid)) {
-      return { ok: false, settled: false, code: "invalid_payload", reason: "Authenticated session must join before trading." };
+  validateTradeRequest(
+    uid: string,
+    payload: unknown,
+    nowMs = Date.now(),
+    sessionCtx?: SessionContext
+  ): TradeValidationResult {
+    if (sessionCtx) {
+      const check = this.assertActiveSession(
+        uid,
+        sessionCtx.socketId,
+        sessionCtx.sessionId,
+        nowMs
+      );
+      if (!check.ok) {
+        return {
+          ok: false,
+          settled: false,
+          code: check.code as "unregistered_session" | "stale_session" | "token_expired",
+          reason: check.reason,
+        };
+      }
+    } else if (!this.playersByUid.has(uid)) {
+      return {
+        ok: false,
+        settled: false,
+        code: "invalid_payload",
+        reason: "Authenticated session must join before trading.",
+      };
     }
+
     if (!payload || typeof payload !== "object") {
-      return { ok: false, settled: false, code: "invalid_payload", reason: "Trade payload must be an object." };
+      return {
+        ok: false,
+        settled: false,
+        code: "invalid_payload",
+        reason: "Trade payload must be an object.",
+      };
     }
     const t = payload as Record<string, unknown>;
     if (typeof t.txId !== "string" || t.txId.trim().length < 4 || t.txId.length > 128) {
-      return { ok: false, settled: false, code: "invalid_payload", reason: "Trade request requires a unique txId (4-128 chars)." };
+      return {
+        ok: false,
+        settled: false,
+        code: "invalid_payload",
+        reason: "Trade request requires a unique txId (4-128 chars).",
+      };
     }
     if (typeof t.symbol !== "string" || !/^[A-Z0-9._-]{1,16}$/.test(t.symbol)) {
-      return { ok: false, settled: false, code: "invalid_payload", reason: "Invalid trade symbol." };
+      return {
+        ok: false,
+        settled: false,
+        code: "invalid_payload",
+        reason: "Invalid trade symbol.",
+      };
     }
     if (typeof t.amount !== "number" || !Number.isSafeInteger(t.amount) || t.amount <= 0) {
-      return { ok: false, settled: false, code: "invalid_payload", reason: "Trade amount must be a positive safe integer." };
+      return {
+        ok: false,
+        settled: false,
+        code: "invalid_payload",
+        reason: "Trade amount must be a positive safe integer.",
+      };
     }
     if (t.type !== "buy" && t.type !== "sell") {
-      return { ok: false, settled: false, code: "invalid_payload", reason: "Trade type must be 'buy' or 'sell'." };
+      return {
+        ok: false,
+        settled: false,
+        code: "invalid_payload",
+        reason: "Trade type must be 'buy' or 'sell'.",
+      };
     }
 
     let seen = this.seenTxIds.get(uid);
@@ -422,8 +853,48 @@ export class SessionSecurityGuard {
       ok: false,
       settled: false,
       code: "settlement_not_enabled",
-      reason: "Authoritative DIM exchange settlement is not enabled in M1; prototype trade was not settled.",
+      reason:
+        "Authoritative DIM exchange settlement is not enabled in M1.1; prototype trade was not settled.",
       txId: t.txId,
+    };
+  }
+
+  /**
+   * Explicitly denies direct client attempts to mutate world, inventory, or balances.
+   * First enforces active/non-expired session validation so stale or expired sockets
+   * receive accurate session lifecycle rejections.
+   */
+  rejectUnauthorizedMutation(
+    uid: string,
+    mutationType: "world_modify" | "inventory_modify" | "balance_modify",
+    nowMs = Date.now(),
+    sessionCtx?: SessionContext
+  ): ValidationFailure {
+    if (sessionCtx) {
+      const check = this.assertActiveSession(
+        uid,
+        sessionCtx.socketId,
+        sessionCtx.sessionId,
+        nowMs
+      );
+      if (!check.ok) return check;
+    } else if (!this.playersByUid.has(uid)) {
+      return { ok: false, code: "unregistered_session", reason: "Session has not joined." };
+    }
+
+    const reasons: Record<typeof mutationType, string> = {
+      world_modify:
+        "Direct client world mutations are disabled; authoritative simulation commands arrive in M2/M3.",
+      inventory_modify:
+        "Direct client inventory mutations are disabled; authoritative inventory changes require server validation.",
+      balance_modify:
+        "Direct client balance mutations are disabled; financial balances are governed solely by the authoritative MoneyLedger.",
+    };
+
+    return {
+      ok: false,
+      code: `unauthorized_${mutationType}`,
+      reason: reasons[mutationType],
     };
   }
 }

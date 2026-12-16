@@ -1,14 +1,42 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { GameEngine } from './game/engine';
-import { auth, signIn, db } from './firebase';
+import { auth, signIn } from './firebase';
 import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import { TrendingUp, Shield, Home, Briefcase, Terminal, Settings, Hammer, Heart, Droplets, Utensils } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { PlayerVitals, InventoryItem, ResourceType } from './types';
+import { PlayerVitals, ResourceType } from './types';
+import {
+  GENESIS_MICRO_DIM,
+  GENESIS_REFERENCE_USD,
+  MICRO_DIM_PER_DIM,
+} from '../packages/simulation-core/src/index';
 
-function Joystick({ onMove }: { onMove: (v: { x: number, y: number }) => void }) {
+interface ReadOnlyEconomyReference {
+  referenceOnly: true;
+  authoritativePersistence: false;
+  unit: 'uDIM';
+  microDimPerDim: number;
+  genesisMicroDim: number;
+  genesisReferenceUsd: number;
+}
+
+interface ClientSessionView {
+  uid: string;
+  displayName: string;
+  vitals: PlayerVitals;
+}
+
+const DEFAULT_ECONOMY_REFERENCE: ReadOnlyEconomyReference = {
+  referenceOnly: true,
+  authoritativePersistence: false,
+  unit: 'uDIM',
+  microDimPerDim: MICRO_DIM_PER_DIM,
+  genesisMicroDim: GENESIS_MICRO_DIM,
+  genesisReferenceUsd: GENESIS_REFERENCE_USD,
+};
+
+function Joystick({ onMove }: { onMove: (v: { x: number; y: number }) => void }) {
   const [isDragging, setIsDragging] = useState(false);
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const joystickRef = useRef<HTMLDivElement>(null);
@@ -56,13 +84,13 @@ function Joystick({ onMove }: { onMove: (v: { x: number, y: number }) => void })
   }, [isDragging]);
 
   return (
-    <div 
+    <div
       ref={joystickRef}
       className="w-24 h-24 bg-white/10 backdrop-blur-md rounded-full border border-white/20 flex items-center justify-center touch-none"
       onMouseDown={handleStart}
       onTouchStart={handleStart}
     >
-      <motion.div 
+      <motion.div
         animate={{ x: position.x, y: position.y }}
         className="w-10 h-10 bg-white rounded-full shadow-lg"
       />
@@ -74,8 +102,9 @@ export default function App() {
   const containerRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const socketRef = useRef<Socket | null>(null);
-  const [user, setUser] = useState<any>(null);
-  const [gameData, setGameData] = useState<any>(null);
+  const [user, setUser] = useState<ClientSessionView | null>(null);
+  const [economyRef, setEconomyRef] = useState<ReadOnlyEconomyReference>(DEFAULT_ECONOMY_REFERENCE);
+  const [sessionStatus, setSessionStatus] = useState<string>('Connecting...');
   const [selectedSlot, setSelectedSlot] = useState(0);
   const [showTrade, setShowTrade] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -83,47 +112,28 @@ export default function App() {
   const [showBase, setShowBase] = useState(false);
   const [showAssets, setShowAssets] = useState(false);
   const [showConsole, setShowConsole] = useState(false);
-  const [terminalOutput, setTerminalOutput] = useState<string[]>(["System initialized..."]);
+  const [terminalOutput, setTerminalOutput] = useState<string[]>(['System initialized...']);
 
+  // M1.1: Zero client-side Firestore currency/inventory/vitals writes.
+  // Identity comes solely from Firebase Auth; authoritative persistence arrives in M2/M3.
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (u) => {
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
       if (u) {
-        const userDoc = await getDoc(doc(db, 'users', u.uid));
-        if (!userDoc.exists()) {
-          const newUser = {
-            uid: u.uid,
-            displayName: u.displayName || 'Player',
-            currency: 1000,
-            inventory: [],
-            basePosition: { x: 0, y: 0, z: 0 },
-            vitals: {
-              health: 100,
-              hunger: 100,
-              thirst: 100,
-              maxHealth: 100,
-              maxHunger: 100,
-              maxThirst: 100
-            }
-          };
-          await setDoc(doc(db, 'users', u.uid), newUser);
-          setUser(newUser);
-        } else {
-          const data = userDoc.data();
-          if (!data.vitals) {
-            data.vitals = {
-              health: 100,
-              hunger: 100,
-              thirst: 100,
-              maxHealth: 100,
-              maxHunger: 100,
-              maxThirst: 100
-            };
-            await updateDoc(doc(db, 'users', u.uid), { vitals: data.vitals });
-          }
-          setUser(data);
-        }
+        setUser({
+          uid: u.uid,
+          displayName: u.displayName || 'Citizen',
+          vitals: {
+            health: 100,
+            hunger: 100,
+            thirst: 100,
+            maxHealth: 100,
+            maxHunger: 100,
+            maxThirst: 100,
+          },
+        });
       } else {
         setUser(null);
+        setSessionStatus('Signed out');
       }
     });
     return () => unsubscribe();
@@ -132,10 +142,10 @@ export default function App() {
   useEffect(() => {
     if (!user) return;
 
-    const decayInterval = setInterval(async () => {
-      setUser((prev: any) => {
+    const decayInterval = setInterval(() => {
+      setUser((prev) => {
         if (!prev) return prev;
-        
+
         const newHunger = Math.max(0, prev.vitals.hunger - 0.1);
         const newThirst = Math.max(0, prev.vitals.thirst - 0.2);
         let newHealth = prev.vitals.health;
@@ -146,14 +156,15 @@ export default function App() {
           newHealth = Math.min(prev.vitals.maxHealth, newHealth + 0.5);
         }
 
-        const updatedVitals = {
-          ...prev.vitals,
-          hunger: newHunger,
-          thirst: newThirst,
-          health: newHealth
+        return {
+          ...prev,
+          vitals: {
+            ...prev.vitals,
+            hunger: newHunger,
+            thirst: newThirst,
+            health: newHealth,
+          },
         };
-
-        return { ...prev, vitals: updatedVitals };
       });
     }, 5000);
 
@@ -165,7 +176,7 @@ export default function App() {
     let cancelled = false;
 
     const initSession = async () => {
-      setTerminalOutput(prev => [...prev, "Initializing engine..."]);
+      setTerminalOutput((prev) => [...prev, 'Initializing engine...']);
       const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
       if (cancelled || !containerRef.current) return;
 
@@ -174,50 +185,76 @@ export default function App() {
       });
       socketRef.current = socket;
 
-      engineRef.current = new GameEngine(containerRef.current, (pos: any, rot: any) => {
-        socketRef.current?.emit('move', { position: pos, rotation: rot });
-      }, (type: ResourceType, amount: number) => {
-        setUser((prev: any) => {
-          if (!prev) return prev;
-          const exists = prev.inventory.some((i: any) => i.id === type);
-          const inventory = exists
-            ? prev.inventory.map((i: any) =>
-                i.id === type ? { ...i, quantity: i.quantity + amount } : i
-              )
-            : [
-                ...prev.inventory,
-                {
-                  id: type,
-                  name: type.charAt(0).toUpperCase() + type.slice(1),
-                  quantity: amount,
-                  type: 'resource',
-                },
-              ];
-
-          setTerminalOutput(prevLog => [...prevLog, `Gathered ${amount} ${type}.`]);
-          return { ...prev, inventory };
-        });
-      });
+      engineRef.current = new GameEngine(
+        containerRef.current,
+        (pos: any, rot: any) => {
+          socketRef.current?.emit('move', { position: pos, rotation: rot });
+        },
+        (type: ResourceType, amount: number) => {
+          // M1.1: Never mutate authoritative inventory client-side.
+          setTerminalOutput((prevLog) => [
+            ...prevLog,
+            `Preview interaction (${amount} ${type}): authoritative inventory persistence disabled in M1.1.`,
+          ]);
+        }
+      );
 
       engineRef.current.generateWorld();
-      setTerminalOutput(prev => [...prev, "World generated."]);
+      setTerminalOutput((prev) => [...prev, 'World generated.']);
 
       socket.on('connect', () => {
+        setSessionStatus('Authenticated');
         socket.emit('join', { name: user.displayName });
-        setTerminalOutput(prev => [...prev, "Authenticated connection established."]);
+        setTerminalOutput((prev) => [...prev, 'Authenticated connection established.']);
       });
 
       socket.on('connect_error', (err) => {
-        setTerminalOutput(prev => [...prev, `Connection error: ${err.message}`]);
+        setSessionStatus('Auth Error');
+        setTerminalOutput((prev) => [...prev, `Connection error: ${err.message}`]);
       });
 
       socket.on('init', (data) => {
-        setGameData(data);
-        setTerminalOutput(prev => [...prev, "World session synchronized."]);
+        if (data?.economyReference) {
+          setEconomyRef(data.economyReference);
+        }
+        setSessionStatus('Active Session');
+        setTerminalOutput((prev) => [...prev, 'World session synchronized (read-only economy reference).']);
+      });
+
+      socket.on('sessionEvicted', (data) => {
+        setSessionStatus('Session Evicted');
+        setTerminalOutput((prev) => [
+          ...prev,
+          `Session evicted: ${data?.reason ?? 'Signed in from another session.'}`,
+        ]);
+      });
+
+      socket.on('authExpired', async () => {
+        setSessionStatus('Reauthenticating...');
+        setTerminalOutput((prev) => [...prev, 'Session token expired; refreshing credentials...']);
+        const freshToken = await auth.currentUser?.getIdToken(true).catch(() => undefined);
+        if (freshToken) {
+          socket.emit('reauthenticate', { token: freshToken });
+        } else {
+          setSessionStatus('Session Expired');
+        }
+      });
+
+      socket.on('reauthenticateResult', (res) => {
+        if (res?.ok) {
+          setSessionStatus('Active Session');
+          setTerminalOutput((prev) => [...prev, 'Session reauthenticated.']);
+        } else {
+          setSessionStatus('Session Expired');
+          setTerminalOutput((prev) => [
+            ...prev,
+            `Reauthentication failed: ${res?.reason ?? 'invalid token'}`,
+          ]);
+        }
       });
 
       socket.on('playerJoined', (player) => {
-        setTerminalOutput(prev => [...prev, `Player ${player.name} joined.`]);
+        setTerminalOutput((prev) => [...prev, `Player ${player.name} joined.`]);
       });
 
       socket.on('playerMoved', (data) => {
@@ -228,11 +265,27 @@ export default function App() {
         if (data?.position) {
           engineRef.current?.reconcilePosition(data.position);
         }
-        setTerminalOutput(prev => [...prev, `Move reconciled: ${data?.reason ?? 'invalid'}`]);
+        setTerminalOutput((prev) => [...prev, `Move reconciled: ${data?.reason ?? 'invalid'}`]);
       });
 
       socket.on('tradeRejected', (data) => {
-        setTerminalOutput(prev => [...prev, `Trade not settled: ${data?.reason ?? 'disabled'}`]);
+        setTerminalOutput((prev) => [...prev, `Trade not settled: ${data?.reason ?? 'disabled'}`]);
+      });
+
+      socket.on('worldModifyRejected', (data) => {
+        setTerminalOutput((prev) => [...prev, `World mutation blocked: ${data?.reason ?? 'disabled'}`]);
+      });
+
+      socket.on('inventoryModifyRejected', (data) => {
+        setTerminalOutput((prev) => [...prev, `Inventory mutation blocked: ${data?.reason ?? 'disabled'}`]);
+      });
+
+      socket.on('balanceModifyRejected', (data) => {
+        setTerminalOutput((prev) => [...prev, `Balance mutation blocked: ${data?.reason ?? 'disabled'}`]);
+      });
+
+      socket.on('rateLimited', (data) => {
+        setTerminalOutput((prev) => [...prev, `Rate limited: ${data?.reason ?? 'too many requests'}`]);
       });
 
       socket.on('playerLeft', (id) => {
@@ -254,7 +307,7 @@ export default function App() {
   if (!user) {
     return (
       <div className="h-screen w-screen flex flex-col items-center justify-center bg-zinc-950 text-white font-sans">
-        <motion.h1 
+        <motion.h1
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           className="text-6xl font-bold tracking-tighter mb-8"
@@ -264,7 +317,7 @@ export default function App() {
         <p className="text-zinc-400 mb-12 max-w-md text-center">
           The Earth-scale persistent world where survival meets the stock market.
         </p>
-        <button 
+        <button
           onClick={signIn}
           className="px-8 py-4 bg-white text-black rounded-full font-semibold hover:bg-zinc-200 transition-colors"
         >
@@ -274,6 +327,8 @@ export default function App() {
     );
   }
 
+  const genesisDimDisplay = (economyRef.genesisMicroDim / economyRef.microDimPerDim).toFixed(2);
+
   return (
     <div className="h-screen w-screen overflow-hidden bg-black text-white relative touch-none">
       <div ref={containerRef} className="absolute inset-0 z-0" />
@@ -281,7 +336,7 @@ export default function App() {
       {/* HUD */}
       <div className="absolute top-4 left-4 flex flex-col gap-3 pointer-events-none z-10">
         <div className="bg-black/60 backdrop-blur-md border border-white/10 p-3 rounded-2xl pointer-events-auto">
-          <div className="text-[10px] text-zinc-400 uppercase tracking-widest mb-2">Vitals</div>
+          <div className="text-[10px] text-zinc-400 uppercase tracking-widest mb-2">Vitals (Preview)</div>
           <div className="space-y-2">
             <VitalBar icon={<Heart size={12} className="text-red-500" />} value={user.vitals.health} max={user.vitals.maxHealth} color="bg-red-500" />
             <VitalBar icon={<Utensils size={12} className="text-orange-500" />} value={user.vitals.hunger} max={user.vitals.maxHunger} color="bg-orange-500" />
@@ -289,17 +344,27 @@ export default function App() {
           </div>
         </div>
 
-        <div className="bg-black/60 backdrop-blur-md border border-white/10 p-3 rounded-2xl pointer-events-auto">
-          <div className="text-[10px] text-zinc-400 uppercase tracking-widest mb-0.5">Balance</div>
-          <div className="text-xl font-mono font-bold text-emerald-400">${user.currency.toLocaleString()}</div>
+        <div className="bg-black/60 backdrop-blur-md border border-amber-400/20 p-3 rounded-2xl pointer-events-auto max-w-[230px]">
+          <div className="text-[10px] text-amber-400 uppercase tracking-widest mb-0.5">
+            Economy Reference (Read-Only)
+          </div>
+          <div className="text-base font-mono font-bold text-emerald-400">
+            {genesisDimDisplay} DIM
+          </div>
+          <div className="text-[10px] text-zinc-400 font-mono">
+            {economyRef.genesisMicroDim.toLocaleString()} µDIM (ref ${economyRef.genesisReferenceUsd.toFixed(2)})
+          </div>
+          <div className="text-[9px] text-zinc-500 mt-1">
+            Non-authoritative M1.1 reference; client balance writes disabled.
+          </div>
         </div>
-        
+
         <div className="bg-black/60 backdrop-blur-md border border-white/10 p-3 rounded-2xl flex items-center gap-3 pointer-events-auto">
           <div className="flex flex-col">
-            <div className="text-[10px] text-zinc-400 uppercase tracking-widest mb-0.5">Status</div>
+            <div className="text-[10px] text-zinc-400 uppercase tracking-widest mb-0.5">Session</div>
             <div className="flex items-center gap-2">
               <div className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" />
-              <span className="text-xs font-medium">Safe Zone</span>
+              <span className="text-xs font-medium">{sessionStatus}</span>
             </div>
           </div>
         </div>
@@ -317,11 +382,11 @@ export default function App() {
 
       {/* Mobile Controls */}
       <div className="absolute bottom-20 right-6 flex items-center gap-6 pointer-events-auto z-10">
-        <button 
+        <button
           onClick={() => {
             const pos = engineRef.current?.playerMesh.position;
             if (pos) engineRef.current?.addBuilding({ x: pos.x, y: pos.y, z: pos.z - 2 });
-            setTerminalOutput(prev => [...prev, "Mobile: Base block deployed."]);
+            setTerminalOutput((prev) => [...prev, 'Local preview block placed (not persisted in M1.1).']);
           }}
           className="w-14 h-14 bg-white/10 backdrop-blur-md border border-white/20 rounded-full flex items-center justify-center hover:bg-white hover:text-black transition-all active:scale-90"
         >
@@ -333,15 +398,15 @@ export default function App() {
       {/* Minecraft-style Hotbar */}
       <div className="absolute bottom-0 left-1/2 -translate-x-1/2 flex items-center gap-1 p-1 bg-black/40 backdrop-blur-md border-t-2 border-x-2 border-white/20 rounded-t-lg z-20">
         {[...Array(9)].map((_, i) => (
-          <div 
-            key={i} 
+          <div
+            key={i}
             onClick={() => setSelectedSlot(i)}
             className={`w-10 h-10 border-2 flex items-center justify-center transition-all cursor-pointer relative
               ${i === selectedSlot ? 'border-white bg-white/20' : 'border-white/10 bg-black/20 hover:bg-white/10'}`}
           >
-            {i === 0 && <Hammer size={16} className={i === selectedSlot ? "text-white" : "text-white/40"} />}
-            {i === 1 && <Shield size={16} className={i === selectedSlot ? "text-white" : "text-white/40"} />}
-            {i === 2 && <TrendingUp size={16} className={i === selectedSlot ? "text-white" : "text-white/40"} />}
+            {i === 0 && <Hammer size={16} className={i === selectedSlot ? 'text-white' : 'text-white/40'} />}
+            {i === 1 && <Shield size={16} className={i === selectedSlot ? 'text-white' : 'text-white/40'} />}
+            {i === 2 && <TrendingUp size={16} className={i === selectedSlot ? 'text-white' : 'text-white/40'} />}
             <span className="absolute bottom-0.5 right-1 text-[7px] font-mono text-white/40">{i + 1}</span>
           </div>
         ))}
@@ -350,7 +415,7 @@ export default function App() {
       {/* Terminal */}
       <AnimatePresence>
         {showConsole && (
-          <motion.div 
+          <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 20 }}
@@ -359,23 +424,23 @@ export default function App() {
             <div className="flex items-center justify-between mb-2">
               <div className="flex items-center gap-2 opacity-50">
                 <Terminal size={12} />
-                <span className="text-[10px] uppercase tracking-widest font-bold">System Log</span>
+                <span className="text-[10px] uppercase tracking-widest font-bold">Session Log</span>
               </div>
-              <div className="text-[10px] text-zinc-500 font-mono">v1.0.4-alpha</div>
+              <div className="text-[10px] text-zinc-500 font-mono">M1.1-sec</div>
             </div>
             <div className="flex-1 overflow-y-auto font-mono text-[11px] text-zinc-400 space-y-1 mb-2">
               {terminalOutput.map((line, i) => (
                 <div key={i}>{`> ${line}`}</div>
               ))}
             </div>
-            <input 
-              type="text" 
+            <input
+              type="text"
               placeholder="Enter command..."
               className="bg-zinc-900 border border-white/5 rounded-lg px-3 py-2 text-xs font-mono focus:outline-none focus:border-white/40 focus:ring-1 focus:ring-white/20"
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   const cmd = e.currentTarget.value;
-                  setTerminalOutput(prev => [...prev, cmd]);
+                  setTerminalOutput((prev) => [...prev, cmd]);
                   if (cmd === '/build') {
                     const pos = engineRef.current?.playerMesh.position;
                     if (pos) engineRef.current?.addBuilding({ x: pos.x, y: pos.y, z: pos.z - 2 });
@@ -395,10 +460,10 @@ export default function App() {
             <div className="space-y-6">
               <div className="p-4 bg-amber-500/10 border border-amber-500/20 rounded-xl">
                 <div className="text-[10px] uppercase tracking-widest text-amber-400 font-bold mb-1">
-                  Simulated Economy Mode (M1)
+                  Simulated Economy Mode (M1.1)
                 </div>
                 <p className="text-xs text-zinc-300 leading-relaxed">
-                  External brokerage credentials (such as Alpaca API keys) and real-money financial settlement are disabled during simulation integration. Never enter private brokerage keys in browser client settings.
+                  External brokerage credentials and real-money financial settlement are disabled. Client-side currency and inventory writes are removed pending authoritative server ledger integration.
                 </p>
               </div>
               <button
@@ -416,15 +481,19 @@ export default function App() {
               <div className="p-4 bg-zinc-900 rounded-xl border border-white/5">
                 <div className="flex justify-between items-center mb-2">
                   <div className="font-bold">Shield Generator</div>
-                  <div className="text-xs text-emerald-400">Active</div>
+                  <div className="text-xs text-emerald-400">Preview</div>
                 </div>
                 <div className="w-full bg-zinc-800 h-1.5 rounded-full overflow-hidden">
                   <div className="bg-emerald-500 h-full w-[85%]" />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
-                <button className="py-3 bg-zinc-800 text-white font-bold rounded-xl border border-white/5">Repair</button>
-                <button className="py-3 bg-zinc-800 text-white font-bold rounded-xl border border-white/5">Upgrade</button>
+                <button disabled className="py-3 bg-zinc-800 text-zinc-500 font-bold rounded-xl border border-white/5 cursor-not-allowed">
+                  Repair (Disabled)
+                </button>
+                <button disabled className="py-3 bg-zinc-800 text-zinc-500 font-bold rounded-xl border border-white/5 cursor-not-allowed">
+                  Upgrade (Disabled)
+                </button>
               </div>
             </div>
           </Modal>
@@ -442,27 +511,21 @@ export default function App() {
                   <div className="text-xl font-mono">98%</div>
                 </div>
               </div>
-              <button className="w-full py-4 bg-zinc-800 text-white font-bold rounded-xl border border-white/5">
-                Structural Scan
+              <button disabled className="w-full py-4 bg-zinc-800 text-zinc-500 font-bold rounded-xl border border-white/5 cursor-not-allowed">
+                Structural Scan (Preview Only)
               </button>
             </div>
           </Modal>
         )}
         {showAssets && (
-          <Modal title="Asset Inventory" onClose={() => setShowAssets(false)}>
+          <Modal title="Asset Inventory (Read-Only)" onClose={() => setShowAssets(false)}>
             <div className="space-y-3">
-              {user.inventory.length === 0 ? (
-                <div className="text-center py-8 text-zinc-500 italic text-sm">
-                  No assets currently held in storage.
-                </div>
-              ) : (
-                user.inventory.map((item: any, i: number) => (
-                  <div key={i} className="p-4 bg-zinc-900 rounded-xl border border-white/5 flex justify-between">
-                    <span>{item.name}</span>
-                    <span className="font-mono text-emerald-400">{item.quantity}</span>
-                  </div>
-                ))
-              )}
+              <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-xs text-amber-300">
+                Authoritative inventory storage is not enabled in M1.1. Direct client inventory initialization and writes are blocked.
+              </div>
+              <div className="text-center py-6 text-zinc-500 italic text-sm">
+                No authoritative assets persisted in M1.1.
+              </div>
             </div>
           </Modal>
         )}
@@ -470,7 +533,7 @@ export default function App() {
           <Modal title="Global Exchange (Preview)" onClose={() => setShowTrade(false)}>
             <div className="space-y-4">
               <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-xs text-amber-300">
-                Preview UI only — authoritative DIM exchange settlement is not enabled in M1. Requests are not settled.
+                Preview UI only — authoritative DIM exchange settlement is not enabled in M1.1. Requests are not settled.
               </div>
               <div className="p-4 bg-zinc-900 rounded-xl border border-white/5 flex justify-between items-center">
                 <div>
@@ -504,13 +567,13 @@ export default function App() {
   );
 }
 
-function VitalBar({ icon, value, max, color }: { icon: any, value: number, max: number, color: string }) {
+function VitalBar({ icon, value, max, color }: { icon: any; value: number; max: number; color: string }) {
   const percentage = (value / max) * 100;
   return (
     <div className="flex items-center gap-2 w-32">
       {icon}
       <div className="flex-1 h-1.5 bg-white/10 rounded-full overflow-hidden">
-        <motion.div 
+        <motion.div
           initial={{ width: 0 }}
           animate={{ width: `${percentage}%` }}
           className={`h-full ${color}`}
@@ -520,9 +583,9 @@ function VitalBar({ icon, value, max, color }: { icon: any, value: number, max: 
   );
 }
 
-function MenuButton({ icon, label, onClick }: { icon: any, label: string, onClick?: any }) {
+function MenuButton({ icon, label, onClick }: { icon: any; label: string; onClick?: any }) {
   return (
-    <button 
+    <button
       onClick={onClick}
       className="group relative w-12 h-12 bg-black/60 backdrop-blur-md border border-white/10 rounded-xl flex items-center justify-center hover:bg-white hover:text-black transition-all duration-300"
     >
@@ -534,9 +597,9 @@ function MenuButton({ icon, label, onClick }: { icon: any, label: string, onClic
   );
 }
 
-function Modal({ title, children, onClose }: { title: string, children: any, onClose: any }) {
+function Modal({ title, children, onClose }: { title: string; children: any; onClose: any }) {
   return (
-    <motion.div 
+    <motion.div
       initial={{ opacity: 0, scale: 0.95 }}
       animate={{ opacity: 1, scale: 1 }}
       exit={{ opacity: 0, scale: 0.95 }}
@@ -546,7 +609,9 @@ function Modal({ title, children, onClose }: { title: string, children: any, onC
       <div className="relative w-full max-w-md bg-zinc-950 border border-white/10 rounded-3xl p-8 shadow-2xl">
         <div className="flex justify-between items-center mb-8">
           <h2 className="text-2xl font-bold tracking-tight">{title}</h2>
-          <button onClick={onClose} className="text-zinc-500 hover:text-white">✕</button>
+          <button onClick={onClose} className="text-zinc-500 hover:text-white">
+            ✕
+          </button>
         </div>
         {children}
       </div>
